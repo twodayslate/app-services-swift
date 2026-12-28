@@ -71,6 +71,15 @@ request.httpBody = Data(#"{"model":"gpt-4.1-mini","messages":[{"role":"user","co
 let (data, response) = try await client.data(for: request)
 ```
 
+For metered requests, `data(for:aroundDispatch:)` invokes its wrapper after
+authentication and signing succeed, before the proxied request is sent. Perform
+the durable debit in that wrapper, then call the supplied send operation once.
+Challenge, enrollment, signing, and authentication-queue failures never enter the
+wrapper. The identity queue remains held through the wrapper and transmission;
+do not recursively call a client sharing that identity from the wrapper. Failures
+after calling send can represent paid work and are never retried by the client.
+Use `.fail` authentication policy when metering requires authenticated access.
+
 For streaming responses, including server-sent events, use the same authenticated
 client without buffering the complete response:
 

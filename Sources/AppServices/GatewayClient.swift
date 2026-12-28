@@ -103,6 +103,18 @@ public actor GatewayClient {
         try await send(original, using: transport)
     }
 
+    /// Runs `aroundDispatch` only after authentication succeeds, while retaining the
+    /// identity's request queue. Use the supplied send operation to debit durably
+    /// before transmission without charging for enrollment or assertion failures.
+    /// Authentication failures never invoke this closure; send failures are not retried.
+    public func data(for original: URLRequest,
+                     aroundDispatch: @Sendable (_ send: @Sendable () async throws -> (Data, URLResponse)) async throws -> (Data, URLResponse)) async throws -> (Data, URLResponse) {
+        let transport = self.transport
+        return try await send(original, using: { request in
+            try await aroundDispatch { try await transport(request) }
+        })
+    }
+
     /// Authenticates a request and returns response bytes as they arrive, including SSE responses.
     public func bytes(for original: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
         guard let streamingTransport else { throw GatewayAuthenticationError.invalidServerResponse }

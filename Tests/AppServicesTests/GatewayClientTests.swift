@@ -157,6 +157,51 @@ final class GatewayClientTests: XCTestCase {
         XCTAssertEqual(hashes[0], Data(SHA256.hash(data: try GatewayRequestPayload.data(for: proxied[0], appId: "one", challenge: challenge))))
     }
 
+    func testDispatchWrapperRunsAfterSigningAndBeforeProxyTransmission() async throws {
+        let service = TestAppAttestService(), transport = TestGatewayTransport()
+        let client = try client(service: service, transport: transport)
+        let (data, _) = try await client.data(for: request(), aroundDispatch: { send in
+            let counts = await service.counts()
+            let requests = await transport.recorded()
+            XCTAssertEqual(counts, [1, 1, 1])
+            XCTAssertFalse(requests.contains { $0.url?.path == "/ai/chat" })
+            return try await send()
+        })
+        XCTAssertEqual(data, Data("proxied".utf8))
+        let requests = await transport.recorded()
+        XCTAssertEqual(requests.filter { $0.url?.path == "/ai/chat" }.count, 1)
+        XCTAssertNotNil(requests.last?.value(forHTTPHeaderField: "x-gateway-app-attest-assertion"))
+    }
+
+    func testChallengeTransportFailureNeverInvokesDispatchWrapper() async throws {
+        let transport = TestGatewayTransport()
+        await transport.setFailChallenges()
+        let client = try client(service: TestAppAttestService(), transport: transport)
+        do {
+            _ = try await client.data(for: request(), aroundDispatch: { send in
+                XCTFail("Failed authentication reached the paid dispatch wrapper")
+                return try await send()
+            })
+            XCTFail("Expected challenge failure")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet) }
+        let requests = await transport.recorded()
+        XCTAssertEqual(requests.map { $0.url?.path }, ["/_gateway/auth/challenge"])
+    }
+
+    func testDispatchWrapperCanRejectTransmissionWithoutSendingOrRetrying() async throws {
+        let transport = TestGatewayTransport()
+        let client = try client(service: TestAppAttestService(), transport: transport)
+        do {
+            _ = try await client.data(for: request(), aroundDispatch: { _ in
+                throw URLError(.cancelled)
+            })
+            XCTFail("Expected wrapper failure")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .cancelled) }
+        let requests = await transport.recorded()
+        XCTAssertFalse(requests.contains { $0.url?.path == "/ai/chat" })
+        XCTAssertEqual(requests.filter { $0.url?.path == "/_gateway/auth/attest" }.count, 1)
+    }
+
     func testObservationFallbackSendsUnsignedOnUnsupportedDevice() async throws {
         let service = TestAppAttestService(supported: false)
         let transport = TestGatewayTransport()
