@@ -18,7 +18,7 @@ public enum GatewayAuthenticationFailurePolicy: Sendable {
 
 /// Failures before the proxied request's transport is invoked.
 /// Network and cancellation errors during authentication retain their original details.
-public enum GatewayAuthenticationError: Error, Equatable {
+public enum GatewayAuthenticationError: LocalizedError, Equatable {
     case invalidGatewayURL
     case invalidAppId
     case identityAppIdMismatch
@@ -29,6 +29,39 @@ public enum GatewayAuthenticationError: Error, Equatable {
     case server(status: Int, code: String?)
     case keychain(Int32)
     case preparationFailed(NSError)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidGatewayURL: return "The gateway URL is invalid."
+        case .invalidAppId: return "The gateway app identifier is invalid."
+        case .identityAppIdMismatch: return "The authentication identity belongs to a different app."
+        case .requestOutsideGateway: return "The request is outside the configured gateway."
+        case .appAttestUnsupported: return "This device does not support gateway authentication."
+        case .streamingBodyUnsupported: return "Gateway authentication does not support streamed request bodies."
+        case .invalidServerResponse: return "The gateway returned an invalid authentication response."
+        case .server(let status, let code):
+            let detail = code.map { ", \($0)" } ?? ""
+            return "Gateway authentication failed (HTTP \(status)\(detail))."
+        case .keychain(let status):
+            return "Gateway authentication could not access the keychain (status \(status))."
+        case .preparationFailed(let error): return error.localizedDescription
+        }
+    }
+
+    public var failureReason: String? {
+        guard case .preparationFailed(let error) = self else { return nil }
+        return error.localizedFailureReason
+    }
+
+    public var recoverySuggestion: String? {
+        guard case .preparationFailed(let error) = self else { return nil }
+        return error.localizedRecoverySuggestion
+    }
+
+    public var helpAnchor: String? {
+        guard case .preparationFailed(let error) = self else { return nil }
+        return error.helpAnchor
+    }
 }
 
 private struct GatewayTransmissionError: Error {

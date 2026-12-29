@@ -186,6 +186,38 @@ final class GatewayClientTests: XCTestCase {
         XCTAssertEqual(requests.map { $0.url?.path }, ["/_gateway/auth/challenge"])
     }
 
+    func testAuthenticationFailurePreservesLocalizedDetailsForDataAndStreaming() async throws {
+        let underlying = NSError(domain: NSURLErrorDomain, code: URLError.timedOut.rawValue, userInfo: [
+            NSLocalizedDescriptionKey: "The authentication request timed out. Please try again.",
+            NSLocalizedFailureReasonErrorKey: "The authentication service did not respond in time.",
+            NSLocalizedRecoverySuggestionErrorKey: "Check your connection and try again.",
+            NSHelpAnchorErrorKey: "authentication-timeout",
+        ])
+        let client = try GatewayClient(
+            gateway: gateway, appId: "one", authentication: .appAttest, failurePolicy: .fail,
+            identity: AppAttestIdentity(appId: "one", scope: "test-localized-error",
+                                        service: TestAppAttestService(), keyStore: TestKeyStore()),
+            transport: { _ in throw underlying },
+            streamingTransport: { _ in
+                XCTFail("Authentication failure must prevent streaming transmission")
+                throw URLError(.badServerResponse)
+            })
+        for streaming in [false, true] {
+            do {
+                if streaming { _ = try await client.bytes(for: request()) }
+                else { _ = try await client.data(for: request()) }
+                XCTFail("Expected authentication failure")
+            } catch {
+                XCTAssertEqual(error as? GatewayAuthenticationError, .preparationFailed(underlying))
+                let displayed = error as NSError
+                XCTAssertEqual(displayed.localizedDescription, underlying.localizedDescription)
+                XCTAssertEqual(displayed.localizedFailureReason, underlying.localizedFailureReason)
+                XCTAssertEqual(displayed.localizedRecoverySuggestion, underlying.localizedRecoverySuggestion)
+                XCTAssertEqual(displayed.helpAnchor, underlying.helpAnchor)
+            }
+        }
+    }
+
     func testTransmissionNetworkFailureIsNotClassifiedAsAuthentication() async throws {
         let transport = TestGatewayTransport()
         await transport.setProxyError(URLError(.notConnectedToInternet))

@@ -74,7 +74,9 @@ let (data, response) = try await client.data(for: request)
 `GatewayAuthenticationError` identifies failures before the proxied request is
 sent, including network or cancellation failures in authentication as
 `.preparationFailed(NSError)`. Callers can catch this type to undo app-owned
-reservations or debits. Transport errors after transmission begins are rethrown
+reservations or debits. Its `LocalizedError` conformance preserves the underlying
+authentication error's description, failure reason, recovery suggestion and help
+anchor for display. Transport errors after transmission begins are rethrown
 unchanged and do not establish that upstream work was free. The client never
 retries a failed transmission. This distinction also applies to streaming calls.
 
