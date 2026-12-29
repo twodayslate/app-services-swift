@@ -188,6 +188,7 @@ public actor GatewayClient {
                         catch { throw GatewayTransmissionError(underlying: error) }
                     })
             } catch let error as GatewayTransmissionError { throw error.underlying }
+            catch let error as GatewayAuthenticationError { throw error }
             catch AppAttestError.unsupported { throw GatewayAuthenticationError.appAttestUnsupported }
             catch AppAttestError.invalidServerResponse { throw GatewayAuthenticationError.invalidServerResponse }
             catch AppAttestError.server(let status, let code) { throw GatewayAuthenticationError.server(status: status, code: code) }

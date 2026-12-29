@@ -186,6 +186,22 @@ final class GatewayClientTests: XCTestCase {
         XCTAssertEqual(requests.map { $0.url?.path }, ["/_gateway/auth/challenge"])
     }
 
+    func testStreamedRequestBodyRetainsValidationErrorWithoutTransmission() async throws {
+        let transport = TestGatewayTransport()
+        let client = try client(service: TestAppAttestService(), transport: transport)
+        var streamed = request()
+        streamed.httpBody = nil
+        streamed.httpBodyStream = InputStream(data: Data("streamed body".utf8))
+        do {
+            _ = try await client.data(for: streamed)
+            XCTFail("Expected unsupported request body")
+        } catch {
+            XCTAssertEqual(error as? GatewayAuthenticationError, .streamingBodyUnsupported)
+        }
+        let requests = await transport.recorded()
+        XCTAssertFalse(requests.contains { $0.url?.path == "/ai/chat" })
+    }
+
     func testAuthenticationFailurePreservesLocalizedDetailsForDataAndStreaming() async throws {
         let underlying = NSError(domain: NSURLErrorDomain, code: URLError.timedOut.rawValue, userInfo: [
             NSLocalizedDescriptionKey: "The authentication request timed out. Please try again.",
