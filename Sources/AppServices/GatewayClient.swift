@@ -16,6 +16,8 @@ public enum GatewayAuthenticationFailurePolicy: Sendable {
     case fail
 }
 
+/// Failures before the proxied request's transport is invoked.
+/// Network and cancellation errors during authentication retain their original details.
 public enum GatewayAuthenticationError: Error, Equatable {
     case invalidGatewayURL
     case invalidAppId
@@ -26,6 +28,11 @@ public enum GatewayAuthenticationError: Error, Equatable {
     case invalidServerResponse
     case server(status: Int, code: String?)
     case keychain(Int32)
+    case preparationFailed(NSError)
+}
+
+private struct GatewayTransmissionError: Error {
+    let underlying: Error
 }
 
 private final class GatewayRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
@@ -114,7 +121,8 @@ public actor GatewayClient {
         guard let url = original.url, sameOrigin(url, gateway), url.user == nil, url.password == nil else {
             throw GatewayAuthenticationError.requestOutsideGateway
         }
-        try Task.checkCancellation()
+        do { try Task.checkCancellation() }
+        catch { throw GatewayAuthenticationError.preparationFailed(error as NSError) }
         var prepared = original
         for header in ["x-gateway-developer-key", "x-gateway-app-attest-key-id", "x-gateway-app-attest-challenge", "x-gateway-app-attest-assertion"] {
             prepared.setValue(nil, forHTTPHeaderField: header)
@@ -143,12 +151,15 @@ public actor GatewayClient {
                             signed.setValue(proof.challenge, forHTTPHeaderField: "x-gateway-app-attest-challenge")
                             signed.setValue(proof.assertion.base64EncodedString(), forHTTPHeaderField: "x-gateway-app-attest-assertion")
                         }
-                        return try await operation(signed)
+                        do { return try await operation(signed) }
+                        catch { throw GatewayTransmissionError(underlying: error) }
                     })
-            } catch AppAttestError.unsupported { throw GatewayAuthenticationError.appAttestUnsupported }
+            } catch let error as GatewayTransmissionError { throw error.underlying }
+            catch AppAttestError.unsupported { throw GatewayAuthenticationError.appAttestUnsupported }
             catch AppAttestError.invalidServerResponse { throw GatewayAuthenticationError.invalidServerResponse }
             catch AppAttestError.server(let status, let code) { throw GatewayAuthenticationError.server(status: status, code: code) }
             catch AppAttestError.keychain(let status) { throw GatewayAuthenticationError.keychain(status) }
+            catch { throw GatewayAuthenticationError.preparationFailed(error as NSError) }
         }
     }
 

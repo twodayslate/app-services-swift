@@ -54,6 +54,7 @@ private actor TestGatewayTransport {
     var registeredKeys: Set<String> = []
     var loseEnrollmentResponse = false
     var failChallenges = false
+    var proxyError: Error?
     var denyBuild = false
     func setBuildDenied(_ denied: Bool) { denyBuild = denied }
     var count = 0
@@ -62,6 +63,7 @@ private actor TestGatewayTransport {
 
     func setLoseEnrollmentResponse() { loseEnrollmentResponse = true }
     func setFailChallenges() { failChallenges = true }
+    func setProxyError(_ error: Error) { proxyError = error }
     func resetServerKeys() { registeredKeys = [] }
     func recorded() -> [URLRequest] { requests }
     func maxConcurrentRequests() -> Int { maxActiveProxyRequests }
@@ -95,6 +97,7 @@ private actor TestGatewayTransport {
                 status = 204
             }
         } else {
+            if let proxyError { throw proxyError }
             if denyBuild { status = 403 }
             activeProxyRequests += 1
             maxActiveProxyRequests = max(maxActiveProxyRequests, activeProxyRequests)
@@ -166,6 +169,68 @@ final class GatewayClientTests: XCTestCase {
         XCTAssertEqual(requests.count, 1)
         XCTAssertNil(requests[0].value(forHTTPHeaderField: "x-gateway-app-attest-assertion"))
         XCTAssertEqual(requests[0].value(forHTTPHeaderField: "x-gateway-app-id"), "one")
+    }
+
+    func testAuthenticationNetworkFailureIsClassifiedBeforeTransmission() async throws {
+        let transport = TestGatewayTransport()
+        await transport.setFailChallenges()
+        let client = try client(service: TestAppAttestService(), transport: transport)
+        do {
+            _ = try await client.data(for: request())
+            XCTFail("Expected authentication failure")
+        } catch GatewayAuthenticationError.preparationFailed(let error) {
+            XCTAssertEqual(error.domain, NSURLErrorDomain)
+            XCTAssertEqual(error.code, URLError.notConnectedToInternet.rawValue)
+        }
+        let requests = await transport.recorded()
+        XCTAssertEqual(requests.map { $0.url?.path }, ["/_gateway/auth/challenge"])
+    }
+
+    func testTransmissionNetworkFailureIsNotClassifiedAsAuthentication() async throws {
+        let transport = TestGatewayTransport()
+        await transport.setProxyError(URLError(.notConnectedToInternet))
+        let client = try client(service: TestAppAttestService(), transport: transport)
+        do {
+            _ = try await client.data(for: request())
+            XCTFail("Expected transmission failure")
+        } catch {
+            XCTAssertFalse(error is GatewayAuthenticationError)
+            XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet)
+        }
+        let requests = await transport.recorded()
+        XCTAssertEqual(requests.filter { $0.url?.path == "/ai/chat" }.count, 1)
+    }
+
+    func testTransmissionErrorsAreNotMappedToAuthenticationErrors() async throws {
+        let transport = TestGatewayTransport()
+        await transport.setProxyError(AppAttestError.invalidServerResponse)
+        let client = try client(service: TestAppAttestService(), transport: transport)
+        do {
+            _ = try await client.data(for: request())
+            XCTFail("Expected transmission failure")
+        } catch {
+            XCTAssertEqual(error as? AppAttestError, .invalidServerResponse)
+            XCTAssertFalse(error is GatewayAuthenticationError)
+        }
+    }
+
+    func testCancellationBeforeAuthenticationIsClassifiedWithoutTransmission() async throws {
+        let transport = TestGatewayTransport()
+        let client = try client(service: TestAppAttestService(), transport: transport)
+        let request = request()
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await client.data(for: request)
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch GatewayAuthenticationError.preparationFailed(let error) {
+            XCTAssertEqual(error.domain, (CancellationError() as NSError).domain)
+            XCTAssertEqual(error.code, (CancellationError() as NSError).code)
+        }
+        let requests = await transport.recorded()
+        XCTAssertTrue(requests.isEmpty)
     }
 
     func testRequiredAuthenticationFailsOnUnsupportedDevice() async throws {
